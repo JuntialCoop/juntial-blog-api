@@ -121,7 +121,7 @@ const MediaSchema = new Schema({
   size: Number,
   alt: String,
   caption: String,
-  storage: { type: String, enum: ['local', 'external'], default: 'external' }
+  storage: { type: String, enum: ['local', 'gridfs', 'external'], default: 'external' }
 }, opts);
 
 /* ---------- OAuth del MCP ---------- */

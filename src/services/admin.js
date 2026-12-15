@@ -7,6 +7,7 @@ import {
 } from '../models/index.js';
 import { uniqueSlug, readingMinutes, HttpError, isId, escapeRegex, parseVideo } from '../utils/helpers.js';
 import { config } from '../config.js';
+import { deleteFile } from './storage.js';
 
 /* ---------- Registro de recursos ---------- */
 export const RESOURCES = {
@@ -173,6 +174,7 @@ export async function remove(name, id) {
   if (name === 'media' && doc.storage === 'local' && doc.filename) {
     await fs.unlink(path.join(config.uploadDir, doc.filename)).catch(() => {});
   }
+  if (name === 'media' && doc.storage === 'gridfs' && doc.filename) await deleteFile(doc.filename).catch(() => {});
   await doc.deleteOne();
   return { deleted: 1 };
 }
