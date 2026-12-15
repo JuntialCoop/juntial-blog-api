@@ -219,4 +219,17 @@ router.post('/unsubscribe', writeLimiter, asyncH(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/* ----- Sitemap de artículos (se enlaza desde https://juntial.es/robots.txt) ----- */
+export async function blogSitemap(_req, res, next) {
+  try {
+    const site = (process.env.SITE_URL || 'https://juntial.es').replace(/\/$/, '');
+    const posts = await Article.find(visible()).sort({ publishedAt: -1 }).select('slug publishedAt updatedAt').lean();
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      `  <url><loc>${site}/blog</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n` +
+      posts.map((p) => `  <url><loc>${site}/blog/${encodeURIComponent(p.slug)}</loc><lastmod>${new Date(p.updatedAt || p.publishedAt).toISOString()}</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>`).join('\n') +
+      `\n</urlset>\n`;
+    res.set({ 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }).send(xml);
+  } catch (e) { next(e); }
+}
+
 export default router;
