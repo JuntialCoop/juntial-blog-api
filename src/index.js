@@ -14,9 +14,6 @@ import { router as oauthRouter } from './mcp/oauth.js';
 import { router as mcpRouter } from './mcp/server.js';
 import { publishDueScheduled } from './services/admin.js';
 
-await mongoose.connect(config.mongoUri);
-console.log('MongoDB conectado');
-
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -39,7 +36,7 @@ app.use('/api', session({
   resave: false,
   saveUninitialized: false,
   rolling: true, // cada visita renueva la cookie → la sesión dura hasta que el usuario salga
-  store: MongoStore.create({ client: mongoose.connection.getClient(), collectionName: 'sessions', ttl: 365 * 24 * 3600 }),
+  store: MongoStore.create({ mongoUrl: config.mongoUri, collectionName: 'sessions', ttl: 365 * 24 * 3600 }),
   cookie: {
     httpOnly: true,
     secure: config.isProd,
@@ -49,7 +46,7 @@ app.use('/api', session({
   }
 }), loadUser);
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, db: ['desconectada', 'conectada', 'conectando', 'desconectando'][mongoose.connection.readyState] }));
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api', publicRoutes);
@@ -64,5 +61,14 @@ app.use((err, _req, res, _next) => {
 setInterval(() => publishDueScheduled().catch(console.error), 60e3);
 
 app.listen(config.port, () => {
-  console.log(`API en ${config.baseUrl}  ·  MCP en ${config.baseUrl}/mcp`);
+  console.log(`API en ${config.baseUrl}  ·  MCP en ${config.baseUrl}/mcp  ·  puerto ${config.port}`);
 });
+
+// Conexión a MongoDB sin bloquear el arranque (si falla, /api/health lo dice y reintenta)
+mongoose.set('bufferTimeoutMS', 15000);
+const connectDb = () => mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 10000 })
+  .then(() => console.log('MongoDB conectado'))
+  .catch((e) => { console.error('Error conectando a MongoDB:', e.message); setTimeout(connectDb, 15000); });
+connectDb();
+
+process.on('unhandledRejection', (e) => console.error('unhandledRejection', e));

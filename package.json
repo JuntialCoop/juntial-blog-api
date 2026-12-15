@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "description": "Backend del blog de juntial.es: API pública, admin y servidor MCP con OAuth",
   "type": "module",
-  "main": "src/index.js",
+  "main": "app.cjs",
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node app.cjs",
     "dev": "node --watch src/index.js"
   },
   "engines": { "node": ">=18.18" },
