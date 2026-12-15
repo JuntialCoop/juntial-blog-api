@@ -5,14 +5,32 @@ import {
   Article, Author, Category, Comment, ArticleLike, CommentLike, Bookmark, Subscriber
 } from '../models/index.js';
 import { requireUser } from '../middleware/auth.js';
-import { asyncH, HttpError, isId, escapeRegex } from '../utils/helpers.js';
+import { asyncH, HttpError, isId, escapeRegex, parseVideo } from '../utils/helpers.js';
 import { recountArticle } from '../services/admin.js';
 
 const router = Router();
 const writeLimiter = rateLimit({ windowMs: 60e3, limit: 20 });
 
 const visible = () => ({ status: 'published', publishedAt: { $lte: new Date() } });
-const cardFields = 'title slug excerpt coverImage coverVideo tags featured readingMinutes publishedAt likesCount commentsCount views author category';
+const cardFields = 'title slug excerpt coverImage coverVideo blocks tags featured readingMinutes publishedAt likesCount commentsCount views author category';
+
+// Miniatura de la tarjeta: portada (imagen o vídeo) o, si no hay, la primera imagen/vídeo del artículo
+function cardMedia(a) {
+  if (a.coverImage?.url) return { type: 'image', url: a.coverImage.url, alt: a.coverImage.alt || '' };
+  const vid = (v) => {
+    const p = v.url ? parseVideo(v.url) : null;
+    return p && { type: 'video', url: v.url, provider: p.provider, videoId: p.id, poster: v.poster || '' };
+  };
+  if (a.coverVideo?.url) return vid(a.coverVideo);
+  for (const b of a.blocks || []) {
+    const d = b.data || {};
+    if (b.type === 'image' && d.url) return { type: 'image', url: d.url, alt: d.alt || '' };
+    if (b.type === 'gallery' && d.images?.[0]?.url) return { type: 'image', url: d.images[0].url, alt: d.images[0].alt || '' };
+    if (b.type === 'video' && d.url) return vid(d);
+  }
+  return null;
+}
+const toCard = (a) => { const { blocks, ...rest } = a; return { ...rest, media: cardMedia(a) }; };
 
 async function findVisible(slug) {
   const a = await Article.findOne({ slug: String(slug).toLowerCase(), ...visible() });
@@ -42,7 +60,7 @@ router.get('/posts', asyncH(async (req, res) => {
       .populate('author', 'name slug avatar').populate('category', 'name slug color').lean(),
     Article.countDocuments(f)
   ]);
-  res.json({ items, total, page: pg, pages: Math.ceil(total / lim) || 1 });
+  res.json({ items: items.map(toCard), total, page: pg, pages: Math.ceil(total / lim) || 1 });
 }));
 
 router.get('/posts/:slug', asyncH(async (req, res) => {
@@ -64,7 +82,7 @@ router.get('/posts/:slug/related', asyncH(async (req, res) => {
   const a = await findVisible(req.params.slug);
   const items = await Article.find({ ...visible(), _id: { $ne: a._id }, $or: [{ category: a.category }, { tags: { $in: a.tags } }] })
     .sort({ publishedAt: -1 }).limit(3).select(cardFields).populate('category', 'name slug color').lean();
-  res.json({ items });
+  res.json({ items: items.map(toCard) });
 }));
 
 router.get('/categories', asyncH(async (_req, res) => {
@@ -84,7 +102,7 @@ router.get('/authors/:slug', asyncH(async (req, res) => {
   const author = await Author.findOne({ slug: req.params.slug }).select('-email').lean();
   if (!author) throw new HttpError(404, 'Autor no encontrado');
   const items = await Article.find({ ...visible(), author: author._id }).sort({ publishedAt: -1 }).select(cardFields).lean();
-  res.json({ author, items });
+  res.json({ author, items: items.map(toCard) });
 }));
 
 /* ----- Likes y guardados (requieren login con Google) ----- */
@@ -108,7 +126,7 @@ router.post('/posts/:slug/bookmark', requireUser, writeLimiter, asyncH(async (re
 router.get('/me/bookmarks', requireUser, asyncH(async (req, res) => {
   const ids = await Bookmark.find({ user: req.user._id }).sort({ createdAt: -1 }).distinct('article');
   const items = await Article.find({ _id: { $in: ids }, ...visible() }).select(cardFields).lean();
-  res.json({ items });
+  res.json({ items: items.map(toCard) });
 }));
 
 /* ----- Comentarios ----- */
