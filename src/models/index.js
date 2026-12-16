@@ -26,7 +26,7 @@ const ArticleSchema = new Schema({
   slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
   excerpt: { type: String, default: '', maxlength: 500 },
   coverImage: { url: String, alt: String },
-  coverVideo: { provider: String, url: String }, // opcional: portada en vídeo
+  coverVideo: { provider: String, url: String, embedUrl: String, poster: String }, // opcional: portada en vídeo
   blocks: { type: [BlockSchema], default: [] },
   contentHtml: { type: String, default: '' }, // alternativa a blocks si el front usa un editor HTML
   author: { type: ObjectId, ref: 'Author' },
