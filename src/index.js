@@ -14,6 +14,7 @@ import { router as oauthRouter } from './mcp/oauth.js';
 import { router as mcpRouter } from './mcp/server.js';
 import { publishDueScheduled } from './services/admin.js';
 import { serveFile } from './services/storage.js';
+import { imageHandler } from './services/imageProxy.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -28,6 +29,8 @@ app.use(oauthRouter, mcpRouter);
 // Archivos subidos
 app.use('/uploads', express.static(config.uploadDir, { maxAge: '30d', immutable: true }));
 app.get('/uploads/:name', serveFile);
+// Imágenes optimizadas (redimensionadas, WebP y cacheadas en MongoDB)
+app.get('/media/img', cors({ origin: true }), imageHandler);
 app.head('/uploads/:name', serveFile);
 
 // API del blog: CORS solo para el front de juntial.es, con cookies
