@@ -21,6 +21,14 @@ const allowed = (u) => {
 let bucket;
 const getBucket = () => (bucket ||= new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'imgcache' }));
 const pending = new Map(); // evita procesar la misma imagen dos veces a la vez
+// Caché en memoria de las imágenes más vistas (hasta ~60 MB) para no ir a MongoDB en cada visita
+const mem = new Map(); let memBytes = 0; const MEM_MAX = 60 * 1024 * 1024;
+const memGet = (k) => { const v = mem.get(k); if (v) { mem.delete(k); mem.set(k, v); } return v; };
+const memSet = (k, buf) => {
+  if (buf.length > 4 * 1024 * 1024) return;
+  mem.set(k, buf); memBytes += buf.length;
+  while (memBytes > MEM_MAX) { const [ok, ov] = mem.entries().next().value; mem.delete(ok); memBytes -= ov.length; }
+};
 
 async function download(url) {
   // Las subidas propias se leen directamente de GridFS
@@ -63,12 +71,19 @@ export async function imageHandler(req, res) {
   const key = crypto.createHash('sha256').update(`${url}|${w}`).digest('hex') + '.webp';
   res.set({ 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin', Vary: 'Accept' });
   try {
-    const [hit] = await getBucket().find({ filename: key }).limit(1).toArray();
-    if (hit) {
-      res.set({ 'Content-Type': 'image/webp', 'Content-Length': hit.length });
-      return getBucket().openDownloadStream(hit._id).pipe(res);
+    const inMem = memGet(key);
+    if (inMem) return res.type('image/webp').send(inMem);
+    if (!pending.has(key)) {
+      pending.set(key, (async () => {
+        const [hit] = await getBucket().find({ filename: key }).limit(1).toArray();
+        if (hit) {
+          const chunks = [];
+          for await (const c of getBucket().openDownloadStream(hit._id)) chunks.push(c);
+          return Buffer.concat(chunks);
+        }
+        return build(url, w, key);
+      })().then((b) => { memSet(key, b); return b; }).finally(() => pending.delete(key)));
     }
-    if (!pending.has(key)) pending.set(key, build(url, w, key).finally(() => pending.delete(key)));
     const buf = await pending.get(key);
     res.type('image/webp').send(buf);
   } catch (e) {
