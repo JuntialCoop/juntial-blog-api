@@ -38,21 +38,26 @@ async function findVisible(slug) {
   return a;
 }
 
-/* ----- Listados ----- */
-router.get('/posts', asyncH(async (req, res) => {
-  const { q, category, tag, author, featured, page = 1, limit = 10, sort = 'recent' } = req.query;
+/* ----- Caché en memoria para lecturas públicas (se vacía con cualquier escritura) ----- */
+const cache = new Map();
+const TTL = 60e3;
+export const clearPublicCache = () => cache.clear();
+async function cached(key, fn) {
+  const hit = cache.get(key);
+  if (hit && hit.exp > Date.now()) return hit.val;
+  const val = await fn();
+  cache.set(key, { val, exp: Date.now() + TTL });
+  if (cache.size > 500) cache.delete(cache.keys().next().value);
+  return val;
+}
+
+async function listPosts({ q, category, tag, author, featured, page = 1, limit = 10, sort = 'recent' }) {
   const f = visible();
   if (q) f.$or = ['title', 'excerpt', 'tags'].map((k) => ({ [k]: { $regex: escapeRegex(q), $options: 'i' } }));
   if (tag) f.tags = String(tag).toLowerCase();
-  if (featured === 'true') f.featured = true;
-  if (category) {
-    const c = await Category.findOne({ slug: category }).select('_id');
-    f.category = c?._id ?? null;
-  }
-  if (author) {
-    const a = await Author.findOne({ slug: author }).select('_id');
-    f.author = a?._id ?? null;
-  }
+  if (featured === 'true' || featured === true) f.featured = true;
+  if (category) { const c = await Category.findOne({ slug: category }).select('_id'); f.category = c?._id ?? null; }
+  if (author) { const a = await Author.findOne({ slug: author }).select('_id'); f.author = a?._id ?? null; }
   const lim = Math.min(Number(limit) || 10, 50), pg = Math.max(Number(page) || 1, 1);
   const sortBy = sort === 'popular' ? { views: -1 } : sort === 'liked' ? { likesCount: -1 } : { publishedAt: -1 };
   const [items, total] = await Promise.all([
@@ -60,7 +65,40 @@ router.get('/posts', asyncH(async (req, res) => {
       .populate('author', 'name slug avatar').populate('category', 'name slug color').lean(),
     Article.countDocuments(f)
   ]);
-  res.json({ items: items.map(toCard), total, page: pg, pages: Math.ceil(total / lim) || 1 });
+  return { items: items.map(toCard), total, page: pg, pages: Math.ceil(total / lim) || 1 };
+}
+
+async function categoriesWithCount() {
+  const cats = await Category.find().sort({ order: 1, name: 1 }).lean();
+  const counts = await Article.aggregate([{ $match: visible() }, { $group: { _id: '$category', n: { $sum: 1 } } }]);
+  const map = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
+  return cats.map((c) => ({ ...c, count: map[String(c._id)] || 0 }));
+}
+
+async function topTags() {
+  const items = await Article.aggregate([{ $match: visible() }, { $unwind: '$tags' },
+    { $group: { _id: '$tags', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 50 }]);
+  return items.map((t) => ({ tag: t._id, count: t.count }));
+}
+
+// Todo lo que necesita la portada del blog en UNA petición
+router.get('/blog-home', asyncH(async (req, res) => {
+  const { q = '', cat = '', tag = '', page = 1, limit = 8 } = req.query;
+  const data = await cached(`home|${q}|${cat}|${tag}|${page}|${limit}`, async () => {
+    const [categories, tags, popular, featured, list] = await Promise.all([
+      cached('cats', categoriesWithCount), cached('tags', topTags),
+      cached('popular', () => listPosts({ sort: 'popular', limit: 4 })),
+      cached('featured', () => listPosts({ featured: true, limit: 1 })),
+      listPosts({ q, category: cat, tag, page, limit })
+    ]);
+    return { categories, tags: tags.slice(0, 16), popular: popular.items, featured: featured.items[0] || null, list };
+  });
+  res.set('Cache-Control', 'public, max-age=30').json(data);
+}));
+
+/* ----- Listados ----- */
+router.get('/posts', asyncH(async (req, res) => {
+  res.json(await cached('posts|' + JSON.stringify(req.query), () => listPosts(req.query)));
 }));
 
 router.get('/posts/:slug', asyncH(async (req, res) => {
@@ -85,18 +123,9 @@ router.get('/posts/:slug/related', asyncH(async (req, res) => {
   res.json({ items: items.map(toCard) });
 }));
 
-router.get('/categories', asyncH(async (_req, res) => {
-  const cats = await Category.find().sort({ order: 1, name: 1 }).lean();
-  const counts = await Article.aggregate([{ $match: visible() }, { $group: { _id: '$category', n: { $sum: 1 } } }]);
-  const map = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
-  res.json({ items: cats.map((c) => ({ ...c, count: map[String(c._id)] || 0 })) });
-}));
+router.get('/categories', asyncH(async (_req, res) => res.json({ items: await cached('cats', categoriesWithCount) })));
 
-router.get('/tags', asyncH(async (_req, res) => {
-  const items = await Article.aggregate([{ $match: visible() }, { $unwind: '$tags' },
-    { $group: { _id: '$tags', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 50 }]);
-  res.json({ items: items.map((t) => ({ tag: t._id, count: t.count })) });
-}));
+router.get('/tags', asyncH(async (_req, res) => res.json({ items: await cached('tags', topTags) })));
 
 router.get('/authors/:slug', asyncH(async (req, res) => {
   const author = await Author.findOne({ slug: req.params.slug }).select('-email').lean();

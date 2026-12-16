@@ -8,7 +8,7 @@ import morgan from 'morgan';
 import { config } from './config.js';
 import { loadUser } from './middleware/auth.js';
 import authRoutes from './routes/auth.js';
-import publicRoutes, { blogSitemap } from './routes/public.js';
+import publicRoutes, { blogSitemap, clearPublicCache } from './routes/public.js';
 import adminRoutes from './routes/admin.js';
 import { router as oauthRouter } from './mcp/oauth.js';
 import { router as mcpRouter } from './mcp/server.js';
@@ -50,6 +50,8 @@ app.use('/api', session({
 }), loadUser);
 
 app.get('/sitemap-blog.xml', cors({ origin: true }), blogSitemap);
+// Cualquier escritura (admin, likes, comentarios) invalida la caché pública
+app.use('/api', (req, _res, next) => { if (req.method !== 'GET') clearPublicCache(); next(); });
 app.get('/api/health', (_req, res) => res.json({ ok: true, db: ['desconectada', 'conectada', 'conectando', 'desconectando'][mongoose.connection.readyState] }));
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
